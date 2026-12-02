@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>야간 급식 — 연결 점검</title>
+<script src="../lib/qrcode-1.0.0.min.js"></script>
+<script src="../lib/supabase-js-2.120.0.js"></script>
+<style>
+  body{font-family:'Malgun Gothic',sans-serif;max-width:640px;margin:24px auto;padding:0 16px;color:#222;line-height:1.5}
+  h1{font-size:20px;margin:0 0 4px}
+  .sub{color:#666;font-size:14px;margin-bottom:16px}
+  table{width:100%;border-collapse:collapse;font-size:15px}
+  td{border-bottom:1px solid #ddd;padding:8px 6px;vertical-align:top}
+  td.r{width:64px;font-weight:700;text-align:center}
+  .ok{color:#137333}.bad{color:#c5221f}.wait{color:#888}
+  .detail{color:#666;font-size:13px}
+  #qr{margin-top:16px}
+  #summary{margin-top:16px;padding:12px;border-radius:8px;background:#f3f3f3;font-size:15px}
+  button{margin-top:12px;padding:8px 16px;font-size:15px}
+</style>
+</head>
+<body>
+<h1>야간 급식 QR — 연결 점검</h1>
+<div class="sub">QR이 안 만들어지는 컴퓨터에서 열고, 이 화면을 캡처해 보내 주세요.</div>
+<table id="t"></table>
+<div id="qr"></div>
+<div id="summary">점검 중…</div>
+<button onclick="location.reload()">다시 점검</button>
+
+<script>
+'use strict';
+const SUPABASE_URL = 'https://mvuxbngxpmdmxdkxohoc.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_h6vVNV3t-b2JSZAH2wuZ3g_bBq3_GwI';
+const results = [];
+
+function row(name){
+  const tr = document.createElement('tr');
+  tr.innerHTML = '<td class="r wait">…</td><td><div></div><div class="detail"></div></td>';
+  tr.cells[1].firstChild.textContent = name;
+  document.getElementById('t').appendChild(tr);
+  return (ok, detail) => {
+    const c = tr.cells[0];
+    c.textContent = ok === null ? '참고' : (ok ? '정상' : '실패');
+    c.className = 'r ' + (ok === null ? 'wait' : (ok ? 'ok' : 'bad'));
+    tr.cells[1].lastChild.textContent = detail || '';
+    results.push({name, ok});
+  };
+}
+
+function withTimeout(p, ms){
+  return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('시간 초과 ' + ms/1000 + '초')), ms))]);
+}
+
+(async function run(){
+  // 1. 같은 서버(github.io)에 둔 도구
+  row('QR 그림 도구(같은 서버)')(typeof QRCode !== 'undefined', typeof QRCode !== 'undefined' ? '' : 'lib/qrcode 파일을 못 불러옴');
+  const sbOk = !!(window.supabase && window.supabase.createClient);
+  row('데이터 연결 도구(같은 서버)')(sbOk, sbOk ? '' : '파일을 못 불러왔거나 브라우저가 너무 옛 판(Chrome·Edge 85 미만) — 브라우저 업데이트 확인');
+
+  // 2. QR 그리기 시험
+  const rq = row('QR 그리기 시험');
+  try {
+    new QRCode(document.getElementById('qr'), {text: location.origin + '/meal/', width: 120, height: 120});
+    rq(true, '아래에 작은 QR이 보이면 정상');
+  } catch(e) { rq(false, String(e && e.message || e)); }
+
+  // 3. 옛 외부 CDN (이번 수정 전에 쓰던 곳 — 원인 확인용)
+  const rc = row('외부 CDN(cdn.jsdelivr.net) — 참고');
+  // 실제 script 로 넣어 봐야 차단 안내 페이지(200)를 「열림」으로 잘못 보지 않음
+  await new Promise(resolve => {
+    const s = document.createElement('script');
+    const timer = setTimeout(() => { rc(null, '응답 없음(8초) — 느리거나 막힘'); resolve(); }, 8000);
+    s.onload = () => { clearTimeout(timer); rc(null, '열림'); resolve(); };
+    s.onerror = () => { clearTimeout(timer); rc(null, '막힘 — 수정 전 화면은 이 때문에 QR을 못 그렸을 수 있음'); resolve(); };
+    s.src = 'https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js?nc=' + Date.now();
+    document.head.appendChild(s);
+  });
+
+  // 4. 데이터 서버(Supabase) — 휴일 표에 0행 요청(내용은 받지 않음)
+  const rs = row('데이터 서버(supabase.co) 연결');
+  try {
+    const t0 = performance.now();
+    const res = await withTimeout(fetch(SUPABASE_URL + '/rest/v1/meal_holidays?select=*&limit=0', {
+      headers: {apikey: SUPABASE_KEY, Authorization: 'Bearer ' + SUPABASE_KEY, Prefer: 'count=exact'}, cache: 'no-store'
+    }), 10000);
+    const ms = Math.round(performance.now() - t0);
+    rs(res.ok, '응답 ' + res.status + ' · ' + ms + 'ms');
+  } catch(e) { rs(false, String(e && e.message || e) + ' — 학교 와이파이에서 막혔을 수 있음'); }
+
+  // 5. 기기 시각 (QR은 한국 시각 날짜로 만들어짐)
+  const rt = row('컴퓨터 시각');
+  try {
+    const res = await withTimeout(fetch(location.href, {method: 'HEAD', cache: 'no-store'}), 8000);
+    const dh = res.headers.get('date');
+    if(!dh) throw new Error('no date');
+    const server = new Date(dh);
+    const diff = Math.round((Date.now() - server.getTime()) / 1000);
+    rt(Math.abs(diff) < 120, '서버와 ' + diff + '초 차이' + (Math.abs(diff) >= 120 ? ' — 컴퓨터 시계 맞추기 필요' : ''));
+  } catch(e) { rt(null, '서버 시각 확인 못 함'); }
+
+  row('브라우저')(null, navigator.userAgent);
+
+  const bad = results.filter(r => r.ok === false).map(r => r.name);
+  document.getElementById('summary').textContent = bad.length
+    ? '실패: ' + bad.join(', ')
+    : '모두 정상 — 이 컴퓨터에서 QR 그리기·데이터 서버 연결 확인됨';
+})();
+</script>
+</body>
+</html>
